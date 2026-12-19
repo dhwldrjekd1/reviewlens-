@@ -34,7 +34,10 @@ async function ask(text) {
   // reactive()로 만들지 않으면 아래 스트리밍 콜백에서 이 참조를 직접 mutate해도(bot.text += ...)
   // Vue의 반응성 프록시(set trap)를 안 거쳐 화면이 갱신되지 않음 — 최종 텍스트는 맞지만
   // 토큰이 올 때마다 실시간으로 안 보이고, busy 값이 바뀌는 순간에야 한 번에 나타났음
-  const bot = reactive({ role: 'a', text: '', ev: '', intent: '', evN: 0, q, fb: null, showCorr: false, corrText: '', fbBusy: false, err: '' })
+  // streaming: busy는 전역 플래그라 이걸로 피드백 버튼을 가리면, 새 질문이 스트리밍되는 동안
+  // 이미 끝난 이전 메시지의 피드백 버튼까지 같이 사라졌다가 돌아오는 버그가 있었음(다른 방향에서
+  // 버그를 찾다가 발견). 메시지별로 "지금 이 메시지 자신이 스트리밍 중인지"를 따로 추적한다.
+  const bot = reactive({ role: 'a', text: '', ev: '', intent: '', evN: 0, q, fb: null, showCorr: false, corrText: '', fbBusy: false, err: '', streaming: true })
   messages.value.push(bot)
   save(); scrollDown()
   let started = false
@@ -53,6 +56,7 @@ async function ask(text) {
     if (started) bot.err = '응답이 중간에 끊겼어요. 위 내용까지만 표시됩니다.'
     else bot.text = '응답을 받지 못했어요. (서버/Ollama 확인)'
   } finally {
+    bot.streaming = false
     if (activeController === controller) activeController = null
     busy.value = false; save(); scrollDown()
   }
@@ -75,7 +79,21 @@ async function submitFeedback(m, v, correction = '') {
 }
 function newChat() { messages.value = []; save() }
 onMounted(() => { load(); scrollDown() })
-onUnmounted(() => { unmounted = true; activeController?.abort() })
+onUnmounted(() => {
+  // activeController가 있다는 건 streaming:true로 저장해둔 메시지가 아직 하나 있다는 뜻 —
+  // 그 상태로 unmounted를 먼저 세우면 ask()의 finally가 streaming을 false로 되돌려도 save()가
+  // 조용히 무시돼(바로 위 unmounted 플래그 설명 참고), localStorage엔 streaming:true가 영원히
+  // 남아 그 메시지의 피드백 버튼이 다시는 안 보이게 된다(교차검증에서 발견). unmounted를 세우기
+  // 전에 이 수정 하나만 직접 반영해 저장한다 — 아직 새 대화가 시작되기 전이라 다른 마운트의
+  // 최신 상태를 덮어쓸 위험도 없다.
+  if (activeController) {
+    const last = messages.value[messages.value.length - 1]
+    if (last && last.streaming) last.streaming = false
+    try { localStorage.setItem(KEY, JSON.stringify(messages.value)) } catch (e) { /* quota */ }
+  }
+  unmounted = true
+  activeController?.abort()
+})
 </script>
 
 <template>
@@ -107,7 +125,7 @@ onUnmounted(() => { unmounted = true; activeController?.abort() })
                 <div class="t"><Search :size="13" /> 근거 리뷰</div>
                 <div v-for="(line, j) in m.ev.split('\n').filter(Boolean)" :key="j" class="r">{{ line }}</div>
               </div>
-              <div v-if="m.text && m.q && !busy" class="fb">
+              <div v-if="m.text && m.q && !m.streaming" class="fb">
                 <template v-if="!m.fb">
                   <span class="fq">이 답변이 도움이 됐나요?</span>
                   <button class="fbtn" :disabled="m.fbBusy" title="좋아요" @click="vote(m, 'up')"><ThumbsUp :size="14" /></button>
