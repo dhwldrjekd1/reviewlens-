@@ -391,8 +391,10 @@ def record_feedback(d, q, answer="", vote="", correction=""):
               (q, answer, vote, correction))
     d.commit()
     if correction and correction.strip():
+        global _CACHE_GEN
         with _CACHE_LOCK:                # clear 두 단계가 요청 스레드끼리 끼어들지 않도록
             _CACHE.clear(); _EXACT.clear()   # 정정이 들어오면 캐시 무효화 → 다음엔 정정 반영해 재생성
+            _CACHE_GEN += 1               # 아래 _cache_put()의 세대 확인용(다른 방향에서 버그를 찾다가 발견)
 
 
 # --- 답변 캐시: 같은/비슷한 질문은 생성 결과를 재사용 → 즉시 응답(품질 동일, CPU 생성 생략) ---
@@ -402,10 +404,21 @@ _EXACT = {}          # 정규화 질문 → (answer, evidence)
 _CACHE = []          # [{"emb": 질문벡터, "answer": 답변, "evidence": 근거}]
 _CACHE_THR = 0.94    # 의미 유사도 임계치(높게 → 엉뚱한 재사용 방지)
 _CACHE_LOCK = threading.Lock()   # _EXACT/_CACHE는 요청 스레드끼리 동시 접근 → 읽기/쓰기/clear 전부 이 락으로 직렬화
+# ask()/ask_stream()이 캐시 미스 직후 ~ LLM 생성(수 초 소요) ~ _cache_put() 사이, 그 느린 구간 동안
+# 다른 요청이 같은/비슷한 질문에 정정(correction)을 제출하면 record_feedback()이 캐시를 비우는데,
+# 먼저 시작한 요청이 그 뒤에 끝나며 "정정 반영 전" 답변으로 방금 비워진 캐시를 다시 채워 넣어
+# 정정이 조용히 무력화되는 레이스가 있었다(교차검증에서 발견). 캐시를 비울 때마다 이 세대를 올리고,
+# _cache_put()은 생성 시작 시점의 세대를 들고 있다가 그 사이 세대가 바뀌었으면 쓰지 않는다.
+_CACHE_GEN = 0
 
 
 def _norm(q):
     return re.sub(r"\s+", "", q.strip()).lower()
+
+
+def _cache_gen():
+    with _CACHE_LOCK:
+        return _CACHE_GEN
 
 
 def _cache_get(q):
@@ -425,11 +438,13 @@ def _cache_get(q):
     return best if score >= _CACHE_THR else None
 
 
-def _cache_put(q, answer, evidence, intent="review"):
+def _cache_put(q, answer, evidence, intent="review", expected_gen=None):
     if not answer or _bad_lang(answer):     # 깨진 답변은 캐시하지 않음
         return
     emb = retriever.get_model().encode([q], normalize_embeddings=True)[0]
     with _CACHE_LOCK:
+        if expected_gen is not None and expected_gen != _CACHE_GEN:
+            return   # 생성하는 동안 정정이 들어와 캐시가 비워졌음 — 정정 전 답변으로 다시 채우지 않음
         _EXACT[_norm(q)] = (answer, evidence, intent)
         _CACHE.append({"emb": emb, "answer": answer, "evidence": evidence, "intent": intent})
         if len(_CACHE) > 200:
@@ -553,6 +568,7 @@ def ask_stream(d, q):
         yield {"token": hit["answer"]}
         yield {"evidence": hit["evidence"], "done": True}
         return
+    gen = _cache_gen()   # 아래 _cache_put()들의 세대 확인용 — 생성 시작 전 시점을 기억해둠
     try:  # ground() 내부(추천/집계 등)에서 데이터 정합성이 어긋나면 KeyError 등이 날 수 있음
         ctx, mode, direct = ground(d, q)
     except Exception as e:
@@ -570,7 +586,7 @@ def ask_stream(d, q):
         yield {"token": direct}
         if ctx:                              # 스몰토크(ctx 없음)는 캐시·근거 생략
             try:  # 캐시 저장 실패해도 이미 만든 즉답은 유효하므로 done은 반드시 보냄
-                _cache_put(q, direct, ctx, mode)
+                _cache_put(q, direct, ctx, mode, expected_gen=gen)
             except Exception as e:
                 print(f"[_cache_put() 처리 실패: {e!r}]")
         yield {"evidence": ctx, "done": True}
@@ -601,7 +617,7 @@ def ask_stream(d, q):
         except Exception:
             pass  # 정리용 재생성 실패는 무시 — 이미 스트리밍한 원래 답변을 그대로 씀
     try:  # 캐시 저장 실패해도 이미 스트리밍한 답변은 유효하므로 done은 반드시 보냄
-        _cache_put(q, final, ctx, mode)     # 다음 동일/유사 질문은 즉시 응답
+        _cache_put(q, final, ctx, mode, expected_gen=gen)     # 다음 동일/유사 질문은 즉시 응답
     except Exception as e:
         print(f"[_cache_put() 처리 실패: {e!r}]")
     yield {"evidence": ctx, "done": True}
@@ -620,6 +636,7 @@ def ask(d, q):
     hit = _cache_get(q)
     if hit:                                   # 캐시 적중 → 즉시 응답
         return hit["answer"], hit["evidence"]
+    gen = _cache_gen()   # 아래 _cache_put()들의 세대 확인용 — 생성 시작 전 시점을 기억해둠
     try:  # ground() 내부(추천/집계 등)에서 데이터 정합성이 어긋나면 KeyError 등이 날 수 있음
         ctx, mode, direct = ground(d, q)
     except Exception as e:
@@ -633,7 +650,7 @@ def ask(d, q):
     if direct and not corr:                   # 즉답(스몰토크/집계/추천/상품) — LLM 생략
         if ctx:
             try:  # 캐시 저장 실패해도 이미 만든 즉답은 유효하므로 그대로 반환
-                _cache_put(q, direct, ctx, mode)
+                _cache_put(q, direct, ctx, mode, expected_gen=gen)
             except Exception as e:
                 print(f"[_cache_put() 처리 실패: {e!r}]")
         return direct, ctx
@@ -657,7 +674,7 @@ def ask(d, q):
         print(f"[LLM 생성 실패: {e!r}]")  # 서버 로그에만 원인 남기고, 사용자에겐 내부 구현 노출 안 함
         return "답변을 생성하는 중 문제가 생겼어요. 아래 근거 리뷰를 참고해주세요.\n" + ctx, ctx
     try:  # 캐시 저장 실패해도 이미 만든 정상 답변은 그대로 반환(ask_stream과 동일하게 분리)
-        _cache_put(q, ans, ctx, mode)
+        _cache_put(q, ans, ctx, mode, expected_gen=gen)
     except Exception as e:
         print(f"[_cache_put() 처리 실패: {e!r}]")
     return ans, ctx

@@ -13,6 +13,7 @@ class _FakeModel:
 def _reset_cache(monkeypatch):
     monkeypatch.setattr(chatbot, "_EXACT", {})
     monkeypatch.setattr(chatbot, "_CACHE", [])
+    monkeypatch.setattr(chatbot, "_CACHE_GEN", 0)
     monkeypatch.setattr(chatbot.retriever, "get_model", lambda: _FakeModel())
 
 
@@ -94,3 +95,51 @@ def test_ask_stream_direct_path_survives_cache_put_failure(monkeypatch):
     tokens = "".join(e["token"] for e in events if "token" in e)
     assert tokens == "추천 답변입니다"
     assert events[-1] == {"evidence": "근거", "done": True}   # done 신호가 반드시 나가야 함
+
+
+# 아래 두 테스트: ask()/ask_stream()이 캐시 미스로 생성을 시작한 뒤(느린 LLM 호출 동안), 다른 요청이
+# 같은/비슷한 질문에 정정을 제출해 record_feedback()이 캐시를 비우고 세대를 올리면, 먼저 시작한
+# 요청의 _cache_put()이 "정정 전" 답변으로 그 캐시를 다시 채워선 안 된다(교차검증에서 발견한 레이스).
+# ground()/recall_corrections() 호출 시점에 캐시를 비우고 세대를 올려, 실제 동시성 없이도 이
+# 인터리빙을 재현한다.
+
+def _simulate_concurrent_correction():
+    # record_feedback()의 캐시-무효화 부분만 흉내낸다(DB 쓰기는 이 레이스와 무관)
+    chatbot._EXACT.clear()
+    chatbot._CACHE.clear()
+    chatbot._CACHE_GEN += 1
+
+
+def test_ask_direct_path_does_not_resurrect_stale_answer_after_concurrent_correction(monkeypatch):
+    _reset_cache(monkeypatch)
+
+    def _ground(d, q):
+        _simulate_concurrent_correction()   # "생성 중" 다른 요청이 정정을 제출한 상황을 흉내냄
+        return "근거", "recommend", "정정 전 추천 답변"
+    monkeypatch.setattr(chatbot, "ground", _ground)
+    monkeypatch.setattr(chatbot, "recall_corrections", lambda d, q: [])
+
+    ans, ctx = chatbot.ask(None, "가성비 좋은거 추천해줘")
+    assert ans == "정정 전 추천 답변"   # 사용자에게는 이미 만든 답변이 정상적으로 반환돼야 함
+    assert chatbot._norm("가성비 좋은거 추천해줘") not in chatbot._EXACT   # 하지만 캐시엔 안 남아야 함
+    assert chatbot._CACHE == []
+
+
+def test_ask_stream_llm_path_does_not_resurrect_stale_answer_after_concurrent_correction(monkeypatch):
+    _reset_cache(monkeypatch)
+
+    def _ground(d, q):
+        return "근거 리뷰", "aggregate", "집계 즉답"
+    monkeypatch.setattr(chatbot, "ground", _ground)
+
+    def _recall_corrections(d, q):
+        _simulate_concurrent_correction()   # LLM 생성 경로로 빠지게 한 뒤, 그 생성이 끝나기 전 정정이 들어옴
+        return ["예전 정정"]
+    monkeypatch.setattr(chatbot, "recall_corrections", _recall_corrections)
+    monkeypatch.setattr(chatbot, "_stream_tokens", lambda prompt: iter(["정정", "전 ", "답변"]))
+
+    events = list(chatbot.ask_stream(None, "부정이 가장 많은 항목이 뭐야?"))
+    tokens = "".join(e["token"] for e in events if "token" in e)
+    assert tokens == "정정전 답변"
+    assert chatbot._norm("부정이 가장 많은 항목이 뭐야?") not in chatbot._EXACT
+    assert chatbot._CACHE == []
