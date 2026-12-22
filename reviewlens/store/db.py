@@ -1,11 +1,20 @@
 import sqlite3, os, re, threading
 from contextlib import contextmanager
+from urllib.parse import quote as _url_quote
 
 DB = os.path.join(os.path.dirname(os.path.dirname(__file__)), "db", "reviewlens.db")
 # 백엔드 선택: 기본 SQLite(임베디드·제로셋업·로컬), RL_DB=postgres면 Postgres(다중서버 프로덕션용)
 BACKEND = os.environ.get("RL_DB", "sqlite").lower()
-PG_DSN = os.environ.get("RL_PG_DSN",
-                        "postgresql://reviewlens:reviewlens@localhost:5432/reviewlens")
+# RL_PG_DSN이 있으면 그대로 쓰고, 없으면 DB_HOST/PORT/NAME/USER/PASS로 조합한다.
+# (systemd 유닛은 DB_* 변수들로 접속정보를 관리하므로 이걸 못 읽으면 비번 변경 시 그대로 터진다.)
+# user/pw는 @, :, / 등이 들어가도 DSN이 깨지지 않도록 URL-encode한다.
+PG_DSN = os.environ.get("RL_PG_DSN") or "postgresql://{user}:{pw}@{host}:{port}/{name}".format(
+    user=_url_quote(os.environ.get("DB_USER", "reviewlens"), safe=""),
+    pw=_url_quote(os.environ.get("DB_PASS", "reviewlens"), safe=""),
+    host=os.environ.get("DB_HOST", "localhost"),
+    port=os.environ.get("DB_PORT", "5432"),
+    name=os.environ.get("DB_NAME", "reviewlens"),
+)
 
 # 스키마는 SQLite 기준으로 한 벌만 둔다. Postgres는 _to_pg_ddl이 자동 변환.
 SCHEMA = """
