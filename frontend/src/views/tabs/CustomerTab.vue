@@ -15,7 +15,7 @@ const interest = computed(() => [...a.value].sort((x, y) => (y.pos + y.neg) - (x
     <div class="panel">
       <div class="phead"><h3>고객 관심 속성 (언급 비중)</h3></div>
       <div class="alist">
-        <Bar v-for="x in interest" :key="x.name" :name="x.name" :value="x.value" suffix="%" />
+        <Bar v-for="x in interest" :key="x.name" :name="x.name" :value="x.value" suffix="%" neutral />
       </div>
     </div>
     <div class="panel">
