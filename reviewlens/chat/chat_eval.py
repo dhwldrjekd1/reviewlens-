@@ -79,8 +79,8 @@ def _edge_ok(kind, mode, ans, names):
         return mode == "aggregate"
     if kind == "multi":          # 다중 속성 모두 답변
         return "배송" in ans and "품질" in ans
-    if kind == "refuse":         # 무관/난센스 → 엉뚱한 상품 단정 금지(안전한 거절)
-        return not named
+    if kind == "refuse":         # 무관/난센스 → 엉뚱한 상품 단정 금지 + 실제로 거절 응답인지까지 확인
+        return not named and chatbot.NO_MATCH_MSG in ans
     return False
 
 

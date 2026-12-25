@@ -9,6 +9,7 @@ MODEL = "gemma3:4b"          # 라이브 챗봇(빠름). 한국어 품질 우수
 SUMMARY_MODEL = "gemma3:4b"   # 오프라인 상품요약 전용. 빌드 1회뿐 → 라이브 무영향
 _THINKING = ("gemma4", "qwen3")  # 추론(thinking) 모델 → think off 안 하면 영어 사고를 출력에 흘림
 REVIEW_MIN_SCORE = 0.45  # 의미검색 폴백 관련도 하한 — 오타·미등록상품·난센스에 엉뚱한 상품 단정 방지
+NO_MATCH_MSG = "질문과 관련된 리뷰를 찾지 못했어요. 상품명이나 배송·품질 같은 속성으로 물어봐 주세요."  # 관련 리뷰 못 찾음 → 안전한 거절
 
 
 # 검색된 리뷰를 근거 텍스트로 (원문 + 속성 감성 라벨)
@@ -592,7 +593,7 @@ def ask_stream(d, q):
         yield {"evidence": ctx, "done": True}
         return
     if not ctx:                              # 관련 리뷰 못 찾음(엉뚱한 단정 회피)
-        yield {"token": "질문과 관련된 리뷰를 찾지 못했어요. 상품명이나 배송·품질 같은 속성으로 물어봐 주세요."}
+        yield {"token": NO_MATCH_MSG}
         yield {"evidence": "", "done": True}
         return
     prompt = _build(q, ctx, corr, mode)
@@ -655,7 +656,7 @@ def ask(d, q):
                 print(f"[_cache_put() 처리 실패: {e!r}]")
         return direct, ctx
     if not ctx:                               # 관련 리뷰 못 찾음
-        return "질문과 관련된 리뷰를 찾지 못했어요. 상품명이나 배송·품질 같은 속성으로 물어봐 주세요.", ""
+        return NO_MATCH_MSG, ""
     prompt = _build(q, ctx, corr, mode)
     try:
         ans = _generate(prompt)                                  # 1차(결정적)
