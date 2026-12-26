@@ -38,13 +38,16 @@ def main():
     src = sqlite3.connect(dbmod.DB)            # SQLite 원본
     pg = dbmod._PgConn(dbmod.PG_DSN)           # Postgres 대상
     pg.executescript(dbmod.SCHEMA)            # 스키마 보장(없으면 생성)
-    for t, cols in TABLES.items():
-        pg.execute(f"delete from {t}")        # 재실행 멱등성
-        rows = src.execute(f"select {','.join(cols)} from {t}").fetchall()
-        ph = ",".join(["?"] * len(cols))
-        for r in rows:
-            pg.execute(f"insert into {t}({','.join(cols)}) values({ph})", tuple(r))
-        print(f"{t:<18} {len(rows)}행 복사")
+    # 전체 테이블 복사를 하나의 트랜잭션으로 묶음 — 도중에 실패하면(연결 끊김 등)
+    # 일부 테이블만 새 데이터로, 나머지는 delete만 되고 비어있는 상태로 섞이는 걸 방지.
+    with pg.transaction():
+        for t, cols in TABLES.items():
+            pg.execute(f"delete from {t}")        # 재실행 멱등성
+            rows = src.execute(f"select {','.join(cols)} from {t}").fetchall()
+            ph = ",".join(["?"] * len(cols))
+            for r in rows:
+                pg.execute(f"insert into {t}({','.join(cols)}) values({ph})", tuple(r))
+            print(f"{t:<18} {len(rows)}행 복사")
     print("완료 — 이제 RL_DB=postgres 로 앱을 실행하세요.")
 
 
