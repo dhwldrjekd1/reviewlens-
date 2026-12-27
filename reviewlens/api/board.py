@@ -45,12 +45,10 @@ def board():  # 대시보드 전 탭이 쓰는 실데이터 집계(가공 0, 전
                           "score": round(100 * p / (p + g)) if p + g else 0,
                           "copy": cp[0] if cp else "", "basis": cp[1] if cp else ""})
         prods.sort(key=lambda x: -x["score"])
-        # 카테고리 평균(상품 점수 평균)
-        cg = {}
-        for pr in prods:
-            if pr["n"]:
-                cg.setdefault(pr["category"], []).append(pr["score"])
-        cat_avg = sorted([{"name": c, "score": round(sum(v) / len(v))} for c, v in cg.items()],
+        # 카테고리 평균 — cats와 동일한 "카테고리 내 전체 리뷰 가중" 점수를 그대로 씀.
+        # (예전엔 상품별 점수를 단순평균해, 리뷰 1건짜리 상품도 리뷰 50건짜리 상품과 똑같은
+        # 비중으로 섞여 cats의 점수와 어긋났었다 — 같은 "카테고리 점수"가 탭마다 다르게 보임)
+        cat_avg = sorted([{"name": c["name"], "score": c["score"]} for c in cats],
                          key=lambda x: -x["score"])
         # 인용: 부정(부정 속성 보유 리뷰) + AI 답글 초안, 긍정(부정 0인 리뷰)
         negq = []
