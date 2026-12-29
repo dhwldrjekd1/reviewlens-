@@ -14,12 +14,17 @@ def recommend(d, prefs, k=3):
     names = dict(d.execute("select item_id, name from item").fetchall())
     items = item_aspects(d)
     out = []
-    for iid, asp in items.items():
-        if iid not in names:   # item 테이블엔 없는데 aspect_sentiment엔 남아있는 상품(재적재 등) — 건너뜀
-            continue
+    # item 테이블 전체를 기준으로 순회한다 — items(=aspect_sentiment 집계)는 리뷰가 1건도
+    # 분석 안 된 신상품은 키로 아예 안 들어가므로, items 기준으로 돌면 그런 상품은 "없는
+    # 속성은 0.5 중립 처리"는커녕 후보에서 통째로 빠져 만족도가 낮은 기존 상품에게 항상
+    # 밀렸다(다른 방향에서 버그를 찾다가 발견). item_id가 item 테이블엔 없는데
+    # aspect_sentiment엔 남아있는 경우(재적재 등)는 items.get()만 쓰고 names 기준으로 도므로
+    # 자연히 제외된다.
+    for iid, name in names.items():
+        asp = items.get(iid, {})
         score = sum(w * asp.get(a, 0.5) for a, w in prefs.items())  # 없는 속성은 0.5(중립)
         why = [(a, asp[a]) for a in sorted(prefs, key=lambda a: -prefs[a]) if a in asp][:2]
-        out.append((score, names[iid], why))
+        out.append((score, name, why))
     out.sort(reverse=True)
     return out[:k]
 
