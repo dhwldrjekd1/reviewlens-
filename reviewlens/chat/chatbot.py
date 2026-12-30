@@ -563,7 +563,11 @@ def _stream_tokens(prompt):
 # 스트리밍 답변: 토큰을 그대로 흘려보냄(체감 속도↑). 단 사후 자기검증/재생성은 불가 →
 # 강한 한국어 프롬프트 + temp 0에 의존. 견고함이 필요하면 비스트리밍 ask()를 쓸 것.
 def ask_stream(d, q):
-    hit = _cache_get(q)
+    try:  # 임베딩 모델 호출(_cache_get 내부)이 실패해도(OOM 등) ground()처럼 안전하게 폴백
+        hit = _cache_get(q)
+    except Exception as e:
+        print(f"[_cache_get() 처리 실패: {e!r}]")
+        hit = None
     if hit:                                  # 캐시 적중 → 생성 생략, 즉시 응답
         yield {"meta": {"intent": hit.get("intent", "review"), "evidence_n": _ev_count(hit["evidence"]), "cached": True}}
         yield {"token": hit["answer"]}
@@ -634,7 +638,11 @@ def _grounded(ans, ctx):
 
 
 def ask(d, q):
-    hit = _cache_get(q)
+    try:  # 임베딩 모델 호출(_cache_get 내부)이 실패해도(OOM 등) ground()처럼 안전하게 폴백
+        hit = _cache_get(q)
+    except Exception as e:
+        print(f"[_cache_get() 처리 실패: {e!r}]")
+        hit = None
     if hit:                                   # 캐시 적중 → 즉시 응답
         return hit["answer"], hit["evidence"]
     gen = _cache_gen()   # 아래 _cache_put()들의 세대 확인용 — 생성 시작 전 시점을 기억해둠

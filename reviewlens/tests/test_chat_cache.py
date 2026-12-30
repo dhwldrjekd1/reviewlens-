@@ -143,3 +143,35 @@ def test_ask_stream_llm_path_does_not_resurrect_stale_answer_after_concurrent_co
     assert tokens == "정정전 답변"
     assert chatbot._norm("부정이 가장 많은 항목이 뭐야?") not in chatbot._EXACT
     assert chatbot._CACHE == []
+
+
+# ground()는 이미 try/except로 보호돼 있었지만, 그보다 먼저 호출되는 _cache_get()(의미 유사
+# 캐시 조회 시 임베딩 모델을 호출함)은 보호가 없어, 캐시에 항목이 하나라도 있는 상태에서
+# 임베딩 모델 호출이 실패하면(OOM 등) ask()는 500, ask_stream()은 done 신호도 없이 그대로
+# 끊겼다(다른 방향에서 버그를 찾다가 발견). _cache_get() 자체도 try/except로 감싸 캐시 조회
+# 실패 시 "캐시 미스"로 간주하고 정상 생성 경로로 폴백하도록 수정한 뒤 검증.
+class _BoomModel:
+    def encode(self, *a, **k):
+        raise RuntimeError("임베딩 모델 로드 실패")
+
+
+def test_ask_falls_back_when_cache_lookup_embedding_fails(monkeypatch):
+    _reset_cache(monkeypatch)
+    chatbot._CACHE.append({"emb": 0.0, "answer": "옛 답변", "evidence": "", "intent": "review"})
+    monkeypatch.setattr(chatbot.retriever, "get_model", lambda: _BoomModel())
+    monkeypatch.setattr(chatbot, "ground", lambda d, q: ("근거", "aggregate", "정상 생성된 답변"))
+    monkeypatch.setattr(chatbot, "recall_corrections", lambda d, q: [])
+
+    ans, ctx = chatbot.ask(None, "완전히 다른 질문")   # 예외 없이 정상 생성 경로로 폴백해야 함
+    assert ans == "정상 생성된 답변"
+
+
+def test_ask_stream_falls_back_when_cache_lookup_embedding_fails(monkeypatch):
+    _reset_cache(monkeypatch)
+    chatbot._CACHE.append({"emb": 0.0, "answer": "옛 답변", "evidence": "", "intent": "review"})
+    monkeypatch.setattr(chatbot.retriever, "get_model", lambda: _BoomModel())
+    monkeypatch.setattr(chatbot, "ground", lambda d, q: ("근거", "aggregate", "정상 생성된 답변"))
+    monkeypatch.setattr(chatbot, "recall_corrections", lambda d, q: [])
+
+    events = list(chatbot.ask_stream(None, "또 다른 질문"))   # 예외 없이 done:true까지 끝까지 가야 함
+    assert any(e.get("done") for e in events)
