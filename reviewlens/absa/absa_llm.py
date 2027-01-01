@@ -37,13 +37,21 @@ def analyze(text):
                                  {"Content-Type": "application/json"})
     res = json.loads(urllib.request.urlopen(req, timeout=180).read())
     out = []
+    # res가 dict가 아니거나(Ollama가 최상위로 배열 등을 반환) "response" 키가 없거나
+    # (예: {"error": "..."}) 값이 None이거나 JSON이 아닐 수 있다. 이 raw_response를
+    # try 진입 "전에" 한 번만 뽑아두는 게 중요하다 — 예전엔 실패한 값에 except 블록
+    # 안에서 다시 접근(res.get("response") 재호출)해 에러 메시지를 만들었는데, res 자체가
+    # dict가 아닌 경우 그 재호출이 또 같은 종류의 예외를 던져 의도한 RuntimeError 메시지를
+    # 덮어써버렸다(교차검증에서 발견, 여러 차례 같은 패턴으로 재발). raw_response를 먼저
+    # 고정해두면 except 블록은 이미 안전한 값만 쓰므로 이 재발 패턴 자체가 원천 차단된다.
+    raw_response = res.get("response") if isinstance(res, dict) else None
     # format=SCHEMA로 JSON 스키마를 강제해도 모델/Ollama 버전에 따라 빈 응답이나
     # 스키마를 어긴 응답이 나올 수 있어, 원인을 알 수 있는 메시지로 바꿔서 올린다
     # (호출부인 pipeline.py/eval.py가 리뷰 단위로 이 예외를 잡아 건너뛴다)
     try:
-        parsed = json.loads(res["response"]).get("results", [])
-    except (json.JSONDecodeError, AttributeError) as e:
-        raise RuntimeError(f"LLM 응답이 JSON 스키마를 따르지 않음: {res.get('response', '')[:200]!r}") from e
+        parsed = json.loads(raw_response).get("results", [])
+    except (json.JSONDecodeError, AttributeError, TypeError) as e:
+        raise RuntimeError(f"LLM 응답이 JSON 스키마를 따르지 않음: {str(raw_response or '')[:200]!r}") from e
     for it in parsed:
         a, s = it.get("aspect"), it.get("sentiment")
         if a in ASPECTS and s in ("positive", "negative"):  # neutral은 노이즈라 버림
