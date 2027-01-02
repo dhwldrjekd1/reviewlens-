@@ -213,11 +213,14 @@ def get_db():
 
 # 상품 x 속성별 긍/부정 집계 — 대시보드·추천이 가져다 쓰는 결과
 def summary(db):
+    # item_id(고유키)가 아니라 i.name으로 group by 하면, 이름이 같은 서로 다른 상품이
+    # 있을 때 그 통계가 조용히 합쳐졌다(다른 방향에서 버그를 찾다가 발견) — 실제 식별자인
+    # item_id로 group by 하고 name은 표시용으로만 같이 뽑는다.
     return db.execute("""
-        select i.name, a.aspect,
+        select i.item_id, i.name, a.aspect,
                sum(a.sentiment='positive') pos,
                sum(a.sentiment='negative') neg
         from aspect_sentiment a join item i using(item_id)
-        group by i.name, a.aspect
+        group by i.item_id, i.name, a.aspect
         order by i.name, a.aspect
     """).fetchall()

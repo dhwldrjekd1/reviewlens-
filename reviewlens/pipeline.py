@@ -63,7 +63,7 @@ def run(analyzer=absa_llm):  # 기본 LLM ABSA, sentiment(부트스트랩)도 �
 
     print(f"\n{'상품':<16}{'속성':<6}{'긍':>4}{'부':>4}")
     print("-" * 32)
-    for name, aspect, pos, neg in db.summary(d):
+    for iid, name, aspect, pos, neg in db.summary(d):
         print(f"{name:<16}{aspect:<6}{pos:>4}{neg:>4}")
 
     print("\n[상품 요약 사전계산 중...]")
