@@ -621,6 +621,20 @@ def ask_stream(d, q):
                 final = clean
         except Exception:
             pass  # 정리용 재생성 실패는 무시 — 이미 스트리밍한 원래 답변을 그대로 씀
+    # ask()에는 있던 근거-충실성 자기검증(_grounded)이 여기엔 없어, corr(정정 메모리)에 근거를
+    # 무시하라는 내용이 섞여도 걸러지지 않았다(교차검증에서 발견) — /api/feedback은 인증이
+    # 없어 누구나 correction을 남길 수 있고, 의미가 비슷하기만 하면 전혀 다른 사용자의 질문에
+    # "최우선 반영" 지시로 그대로 주입되는 저장형 프롬프트 인젝션 경로였다. ask()와 동일하게
+    # 1회 자기검증 + 실패 시 1회 재생성으로 맞춘다(스트리밍은 이미 보낸 토큰을 되돌릴 수 없어
+    # "replace"로 교체해 전달 — bad_lang 정리와 동일한 패턴).
+    try:
+        if not _bad_lang(final) and not _grounded(final, ctx):
+            cand = _generate(prompt + "\n주의: 근거에 있는 내용만 사용해 다시 답하라.", 0.4, 7)
+            if not _bad_lang(cand):
+                yield {"replace": cand}
+                final = cand
+    except Exception:
+        pass  # _grounded()/재생성 실패는 무시 — 이미 스트리밍한 원래 답변을 그대로 씀
     try:  # 캐시 저장 실패해도 이미 스트리밍한 답변은 유효하므로 done은 반드시 보냄
         _cache_put(q, final, ctx, mode, expected_gen=gen)     # 다음 동일/유사 질문은 즉시 응답
     except Exception as e:
